@@ -1,0 +1,193 @@
+/**
+ * Personal Finance Tracker — Google Apps Script backend
+ * Receives entries from Android (MacroDroid HTTP POST) and writes them to the sheet.
+ *
+ * Setup: paste into Extensions > Apps Script of your Google Sheet,
+ *        change SECRET, run setup() once, then Deploy > New deployment > Web app.
+ */
+
+// ---- CONFIG -------------------------------------------------------------
+const SECRET = 'CHANGE-ME-to-a-long-random-string'; // same value goes in MacroDroid
+const TZ = Session.getScriptTimeZone();             // set to Asia/Kolkata in Project Settings
+const TX_SHEET = 'Transactions';
+const TYPES = ['Expense', 'Income', 'Investment', 'Redemption', 'Transfer'];
+
+const HEADERS = ['Timestamp', 'Date', 'Month', 'Type', 'Category', 'Amount',
+                 'Account', 'Remarks', 'Asset', 'Units', 'Price', 'Device', 'ID'];
+
+const CATEGORIES = {
+  Expense:    ['Food & Dining', 'Groceries', 'Transportation', 'Shopping', 'Rent & Bills',
+               'Health & Medical', 'Entertainment', 'Recharge & Subscriptions', 'Travel',
+               'Education', 'Gifts', 'Other'],
+  Income:     ['Salary', 'Bonus', 'Freelance', 'Interest', 'Dividend', 'Rent Received',
+               'Refund', 'Other'],
+  Investment: ['Mutual Fund', 'Stocks', 'ETF', 'PPF', 'EPF/VPF', 'NPS', 'FD/RD', 'Gold',
+               'Crypto', 'Other'],
+};
+const ACCOUNTS = ['UPI', 'Cash', 'Credit Card', 'Debit Card', 'Bank Transfer', 'Other'];
+
+// ---- WEB APP ------------------------------------------------------------
+
+/** Android sends JSON here. */
+function doPost(e) {
+  try {
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (body.token !== SECRET) return json_({ ok: false, error: 'unauthorized' });
+
+    const type = cap_(body.type || 'Expense');
+    if (TYPES.indexOf(type) === -1) throw new Error('Unknown type: ' + type);
+
+    const amount = Number(String(body.amount).replace(/[,₹\s]/g, ''));
+    if (!isFinite(amount) || amount <= 0) throw new Error('Invalid amount: ' + body.amount);
+
+    const now = new Date();
+    const date = body.date ? new Date(body.date) : now;          // optional "yyyy-MM-dd"
+    if (isNaN(date)) throw new Error('Invalid date: ' + body.date);
+    const id = String(body.id || now.getTime());
+
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      const sh = sheet_();
+      if (isDuplicate_(sh, id)) return json_({ ok: true, duplicate: true, id: id });
+      sh.appendRow([
+        now,
+        Utilities.formatDate(date, TZ, 'yyyy-MM-dd'),
+        Utilities.formatDate(date, TZ, 'yyyy-MM'),
+        type,
+        body.category || 'Other',
+        amount,
+        body.account || body.paymentMode || '',
+        body.remarks || '',
+        body.asset || '',
+        body.units ? Number(body.units) : '',
+        body.price ? Number(body.price) : '',
+        body.device || 'Android',
+        id,
+      ]);
+    } finally {
+      lock.releaseLock();
+    }
+
+    const s = monthSummary_(Utilities.formatDate(date, TZ, 'yyyy-MM'));
+    return json_({
+      ok: true, id: id,
+      message: type + ' ₹' + amount + ' saved. This month: spent ₹' + s.Expense +
+               ', earned ₹' + s.Income + ', invested ₹' + s.Investment,
+    });
+  } catch (err) {
+    return json_({ ok: false, error: String(err.message || err) });
+  }
+}
+
+/** Health check / quick summary: open the web-app URL with ?token=...  */
+function doGet(e) {
+  if (!e || !e.parameter || e.parameter.token !== SECRET) return json_({ ok: false, error: 'unauthorized' });
+  const month = e.parameter.month || Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
+  return json_({ ok: true, month: month, summary: monthSummary_(month) });
+}
+
+// ---- ONE-TIME SETUP -----------------------------------------------------
+
+/** Run once from the editor: creates tabs, headers, dropdowns. Safe to re-run. */
+function setup() {
+  const ss = SpreadsheetApp.getActive();
+
+  const tx = sheet_();
+  tx.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
+  tx.setFrozenRows(1);
+  tx.getRange('F:F').setNumberFormat('₹#,##0.00');
+
+  // Lists tab drives dropdowns (and you edit categories here, not in code)
+  const lists = ss.getSheetByName('Lists') || ss.insertSheet('Lists');
+  lists.clear();
+  const cols = [['Type'].concat(TYPES), ['Expense'].concat(CATEGORIES.Expense),
+                ['Income'].concat(CATEGORIES.Income), ['Investment'].concat(CATEGORIES.Investment),
+                ['Account'].concat(ACCOUNTS)];
+  cols.forEach(function (c, i) {
+    lists.getRange(1, i + 1, c.length, 1).setValues(c.map(function (v) { return [v]; }));
+  });
+  tx.getRange('D2:D').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInRange(lists.getRange('A2:A'), true).build());
+
+  if (!ss.getSheetByName('NAV')) ss.insertSheet('NAV');
+  if (!ss.getSheetByName('Holdings')) ss.insertSheet('Holdings');
+  if (!ss.getSheetByName('Dashboard')) ss.insertSheet('Dashboard');
+}
+
+// ---- MUTUAL FUND NAV (India, AMFI) --------------------------------------
+
+/**
+ * Pulls latest NAVs for all Indian mutual funds into the NAV tab
+ * (columns: Scheme Code | Scheme Name | NAV | Date).
+ * Add a daily time-driven trigger for this function.
+ * NOTE: check the AMFI URL still works before relying on it.
+ */
+function updateMfNav() {
+  const url = 'https://www.amfiindia.com/spages/NAVAll.txt';
+  const text = UrlFetchApp.fetch(url, { muteHttpExceptions: true }).getContentText();
+  const rows = [['Scheme Code', 'Scheme Name', 'NAV', 'Date']];
+  text.split('\n').forEach(function (line) {
+    const p = line.split(';');
+    // Code;ISIN1;ISIN2;Name;NAV;Date
+    if (p.length >= 6 && /^\d+$/.test(p[0].trim()) && !isNaN(parseFloat(p[4]))) {
+      rows.push([p[0].trim(), p[3].trim(), parseFloat(p[4]), p[5].trim()]);
+    }
+  });
+  if (rows.length < 2) throw new Error('No NAV rows parsed — AMFI format/URL may have changed');
+  const sh = SpreadsheetApp.getActive().getSheetByName('NAV');
+  sh.clearContents();
+  sh.getRange(1, 1, rows.length, 4).setValues(rows);
+}
+
+// ---- MONTHLY EMAIL REPORT (optional) ------------------------------------
+
+/** Add a monthly time-driven trigger (1st of month) to email last month's summary. */
+function emailLastMonth() {
+  const d = new Date();
+  d.setDate(1); d.setMonth(d.getMonth() - 1);
+  const month = Utilities.formatDate(d, TZ, 'yyyy-MM');
+  const s = monthSummary_(month);
+  const savings = s.Income - s.Expense;
+  const rate = s.Income ? Math.round((savings / s.Income) * 100) : 0;
+  MailApp.sendEmail(Session.getEffectiveUser().getEmail(), 'Finance summary ' + month,
+    'Income: ₹' + s.Income + '\nExpense: ₹' + s.Expense + '\nInvested: ₹' + s.Investment +
+    '\nSavings: ₹' + savings + ' (' + rate + '%)\n\nSheet: ' + SpreadsheetApp.getActive().getUrl());
+}
+
+// ---- HELPERS ------------------------------------------------------------
+
+function sheet_() {
+  const ss = SpreadsheetApp.getActive();
+  return ss.getSheetByName(TX_SHEET) || ss.insertSheet(TX_SHEET);
+}
+
+function isDuplicate_(sh, id) {
+  const last = sh.getLastRow();
+  if (last < 2) return false;
+  const n = Math.min(200, last - 1);
+  const ids = sh.getRange(last - n + 1, 13, n, 1).getValues();
+  return ids.some(function (r) { return String(r[0]) === id; });
+}
+
+function monthSummary_(month) {
+  const sh = sheet_();
+  const out = { Expense: 0, Income: 0, Investment: 0, Redemption: 0 };
+  const last = sh.getLastRow();
+  if (last < 2) return out;
+  sh.getRange(2, 3, last - 1, 4).getValues().forEach(function (r) { // Month..Amount
+    if (String(r[0]) === month && out.hasOwnProperty(r[1])) out[r[1]] += Number(r[3]) || 0;
+  });
+  Object.keys(out).forEach(function (k) { out[k] = Math.round(out[k]); });
+  return out;
+}
+
+function cap_(s) {
+  s = String(s).trim().toLowerCase();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
