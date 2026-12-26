@@ -8,6 +8,7 @@
 
 // ---- CONFIG -------------------------------------------------------------
 const SECRET = 'CHANGE-ME-to-a-long-random-string'; // same value goes in MacroDroid
+const CODE_VERSION = '2026-12-26b';                  // shown in replies, so you can tell which code is live
 const TZ = Session.getScriptTimeZone();             // set to Asia/Kolkata in Project Settings
 const TX_SHEET = 'Transactions';
 const TYPES = ['Expense', 'Income', 'Investment', 'Redemption', 'Transfer'];
@@ -32,7 +33,8 @@ const ACCOUNTS = ['UPI', 'Cash', 'Credit Card', 'Debit Card', 'Bank Transfer', '
 function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    if (body.token !== SECRET) return json_({ ok: false, error: 'unauthorized' });
+    const denied = checkToken_(body.token);
+    if (denied) return json_(denied);
 
     const type = cap_(body.type || 'Expense');
     if (TYPES.indexOf(type) === -1) throw new Error('Unknown type: ' + type);
@@ -82,9 +84,25 @@ function doPost(e) {
 
 /** Health check / quick summary: open the web-app URL with ?token=...  */
 function doGet(e) {
-  if (!e || !e.parameter || e.parameter.token !== SECRET) return json_({ ok: false, error: 'unauthorized' });
+  const denied = checkToken_(e && e.parameter && e.parameter.token);
+  if (denied) return json_(denied);
   const month = e.parameter.month || Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
-  return json_({ ok: true, month: month, summary: monthSummary_(month) });
+  return json_({ ok: true, version: CODE_VERSION, month: month, summary: monthSummary_(month) });
+}
+
+/**
+ * Run from the editor: prints the exact test link (with your SECRET) in the Execution log.
+ * Copy it from the log into a browser, so nothing has to be typed by hand.
+ */
+function showTestLink() {
+  const url = ScriptApp.getService().getUrl();
+  if (!url) { Logger.log('Not deployed yet: Deploy > New deployment > Web app first.'); return; }
+  Logger.log('Code version in editor: ' + CODE_VERSION);
+  Logger.log('SECRET length: ' + SECRET.trim().length +
+             (SECRET.indexOf('CHANGE-ME') === 0 ? '  <-- still the placeholder, change it!' : ''));
+  Logger.log('Test link (keep it private):\n' + url + '?token=' + encodeURIComponent(SECRET.trim()));
+  Logger.log('If the link ends in /dev it tests the editor code; the phone must use the /exec URL ' +
+             'from Deploy > Manage deployments.');
 }
 
 // ---- ONE-TIME SETUP -----------------------------------------------------
@@ -172,6 +190,19 @@ function emailLastMonth() {
 }
 
 // ---- HELPERS ------------------------------------------------------------
+
+/** Returns null if the token is right, otherwise an error with a hint (never reveals the secret). */
+function checkToken_(token) {
+  const want = SECRET.trim();
+  const got = String(token == null ? '' : token).trim().replace(/^['"<]+|['">]+$/g, '');
+  if (got && got === want && want.indexOf('CHANGE-ME') !== 0) return null;
+  let hint;
+  if (want.indexOf('CHANGE-ME') === 0) hint = 'The deployed code still has the placeholder SECRET. Edit it, save, then Deploy > Manage deployments > edit > New version.';
+  else if (!got) hint = 'No token received. The link must end with ?token=YOURSECRET';
+  else if (got.length !== want.length) hint = 'Token has ' + got.length + ' characters but SECRET has ' + want.length + '. Check for typos, spaces or symbols.';
+  else hint = 'Token length is right but the characters differ. Check upper/lower case and similar letters (0/O, 1/l/I).';
+  return { ok: false, error: 'unauthorized', hint: hint, version: CODE_VERSION };
+}
 
 function sheet_() {
   const ss = SpreadsheetApp.getActive();
