@@ -8,7 +8,7 @@
 
 // ---- CONFIG -------------------------------------------------------------
 const SECRET = 'CHANGE-ME-to-a-long-random-string'; // same value goes in MacroDroid
-const CODE_VERSION = '2026-12-26b';                  // shown in replies, so you can tell which code is live
+const CODE_VERSION = '2026-12-26c';                  // shown in replies, so you can tell which code is live
 const TZ = Session.getScriptTimeZone();             // set to Asia/Kolkata in Project Settings
 const TX_SHEET = 'Transactions';
 const TYPES = ['Expense', 'Income', 'Investment', 'Redemption', 'Transfer'];
@@ -29,65 +29,79 @@ const ACCOUNTS = ['UPI', 'Cash', 'Credit Card', 'Debit Card', 'Bank Transfer', '
 
 // ---- WEB APP ------------------------------------------------------------
 
-/** Android sends JSON here. */
+/** POST with a JSON body (works from clients that re-send POST correctly after Google's redirect). */
 function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     const denied = checkToken_(body.token);
     if (denied) return json_(denied);
-
-    const type = cap_(body.type || 'Expense');
-    if (TYPES.indexOf(type) === -1) throw new Error('Unknown type: ' + type);
-
-    const amount = Number(String(body.amount).replace(/[,₹\s]/g, ''));
-    if (!isFinite(amount) || amount <= 0) throw new Error('Invalid amount: ' + body.amount);
-
-    const now = new Date();
-    const date = body.date ? new Date(body.date) : now;          // optional "yyyy-MM-dd"
-    if (isNaN(date)) throw new Error('Invalid date: ' + body.date);
-    const id = String(body.id || now.getTime());
-
-    const lock = LockService.getScriptLock();
-    lock.waitLock(10000);
-    try {
-      const sh = sheet_();
-      if (isDuplicate_(sh, id)) return json_({ ok: true, duplicate: true, id: id });
-      sh.appendRow([
-        now,
-        Utilities.formatDate(date, TZ, 'yyyy-MM-dd'),
-        Utilities.formatDate(date, TZ, 'yyyy-MM'),
-        type,
-        body.category || 'Other',
-        amount,
-        body.account || body.paymentMode || '',
-        body.remarks || '',
-        body.asset || '',
-        body.units ? Number(body.units) : '',
-        body.price ? Number(body.price) : '',
-        body.device || 'Android',
-        id,
-      ]);
-    } finally {
-      lock.releaseLock();
-    }
-
-    const s = monthSummary_(Utilities.formatDate(date, TZ, 'yyyy-MM'));
-    return json_({
-      ok: true, id: id,
-      message: type + ' ₹' + amount + ' saved. This month: spent ₹' + s.Expense +
-               ', earned ₹' + s.Income + ', invested ₹' + s.Investment,
-    });
+    return json_(addEntry_(body));
   } catch (err) {
-    return json_({ ok: false, error: String(err.message || err) });
+    return json_({ ok: false, error: String(err.message || err), version: CODE_VERSION });
   }
 }
 
-/** Health check / quick summary: open the web-app URL with ?token=...  */
+/**
+ * GET: used by the phone (MacroDroid), because GET survives Google's redirect.
+ *   ?token=...&type=Expense&amount=250&category=Groceries&account=UPI&remarks=...  -> saves an entry
+ *   ?token=...                                                                     -> month summary
+ */
 function doGet(e) {
-  const denied = checkToken_(e && e.parameter && e.parameter.token);
+  const p = (e && e.parameter) || {};
+  const denied = checkToken_(p.token);
   if (denied) return json_(denied);
-  const month = e.parameter.month || Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
-  return json_({ ok: true, version: CODE_VERSION, month: month, summary: monthSummary_(month) });
+  try {
+    if (p.amount !== undefined && p.amount !== '') return json_(addEntry_(p));
+    const month = p.month || Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
+    return json_({ ok: true, version: CODE_VERSION, month: month, summary: monthSummary_(month) });
+  } catch (err) {
+    return json_({ ok: false, error: String(err.message || err), version: CODE_VERSION });
+  }
+}
+
+/** Validates one entry and appends it to Transactions. Throws on bad input. */
+function addEntry_(body) {
+  const type = cap_(body.type || 'Expense');
+  if (TYPES.indexOf(type) === -1) throw new Error('Unknown type: ' + type);
+
+  const amount = Number(String(body.amount).replace(/[,₹\s]/g, ''));
+  if (!isFinite(amount) || amount <= 0) throw new Error('Invalid amount: ' + body.amount);
+
+  const now = new Date();
+  const date = body.date ? new Date(body.date) : now;          // optional "yyyy-MM-dd"
+  if (isNaN(date)) throw new Error('Invalid date: ' + body.date);
+  const id = String(body.id || now.getTime());
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = sheet_();
+    if (isDuplicate_(sh, id)) return { ok: true, duplicate: true, id: id, message: 'Already saved' };
+    sh.appendRow([
+      now,
+      Utilities.formatDate(date, TZ, 'yyyy-MM-dd'),
+      Utilities.formatDate(date, TZ, 'yyyy-MM'),
+      type,
+      body.category || 'Other',
+      amount,
+      body.account || body.paymentMode || '',
+      body.remarks || '',
+      body.asset || '',
+      body.units ? Number(body.units) : '',
+      body.price ? Number(body.price) : '',
+      body.device || 'Android',
+      id,
+    ]);
+  } finally {
+    lock.releaseLock();
+  }
+
+  const s = monthSummary_(Utilities.formatDate(date, TZ, 'yyyy-MM'));
+  return {
+    ok: true, id: id, version: CODE_VERSION,
+    message: type + ' ₹' + amount + ' saved. This month: spent ₹' + s.Expense +
+             ', earned ₹' + s.Income + ', invested ₹' + s.Investment,
+  };
 }
 
 /**

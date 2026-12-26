@@ -93,24 +93,24 @@ Create macro **"Log Money"**:
 | 10 | *Display Notification* | Text: the response variable (shows the server's message) |
 
 **HTTP Request action (step 9):**
-- Method: **POST**. URL: your web app URL
-- Follow redirects: **ON** (Apps Script answers with a redirect)
-- Content type: `application/json`. Body:
-```json
-{
-  "token": "YOUR_SECRET",
-  "type": "{lv=type}",
-  "amount": "{lv=amount}",
-  "category": "{lv=category}",
-  "account": "{lv=account}",
-  "remarks": "{lv=remarks}",
-  "device": "{device_model}",
-  "id": "{system_time}"
-}
-```
-  Insert the variables with MacroDroid's **"…" / magic-text** button rather than typing the braces.
-  Exact tokens can differ between MacroDroid versions.
-- Save the response body to a variable, for example `response`. Tick "Block next actions until complete".
+- Method: **GET** (not POST). Google answers with a redirect, and MacroDroid re-sends a POST after a
+  redirect, which Google rejects with an HTML error page. A GET survives the redirect.
+- URL: your web app URL ending in `/exec`, with nothing after it
+- Follow redirects: **ON**. Block next actions until complete: **ON**
+- **Query Params** tab: add one row per field. Insert variables with the **"…"** button:
+
+  | Name | Value |
+  |---|---|
+  | `token` | your SECRET |
+  | `type` | `{lv=type}` |
+  | `amount` | `{lv=amount}` |
+  | `category` | `{lv=category}` |
+  | `account` | `{lv=account}` |
+  | `remarks` | `{lv=remarks}` |
+  | `device` | `Android` |
+  | `id` | `{system_time}` (stops duplicates if a request is retried) |
+- Leave the **Content Body** tab empty.
+- Save the response to a string variable `response`. Add a **Display Notification** action after it with text `{lv=response}`.
 
 **Test:** tap the widget and log ₹1 as an Expense. The row should appear in `Transactions`
 within a few seconds, and you should get a notification.
