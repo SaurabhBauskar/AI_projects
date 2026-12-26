@@ -46,6 +46,11 @@ Compared with the video, this version adds:
 ## 3. Step-by-step
 
 ### P1.1 Create the Google Sheet
+Easiest: build the ready-made template with `python3 sheet/build_sheet.py` (or use `sheet/Finance-Tracker.xlsx`),
+upload it to Google Drive and open it with Google Sheets. It already has every tab, dropdown and dashboard
+formula, plus a **Start Here** tab with these steps. Then continue at step 2.
+
+From scratch instead:
 1. Go to sheets.new and name it **Finance Tracker**.
 2. Open **Extensions → Apps Script**, delete the sample code, and paste in `apps-script/Code.gs`.
 3. Change `SECRET` to a long random string (for example 30+ mixed characters). Keep a copy for MacroDroid.
@@ -187,4 +192,5 @@ with conditional formatting.
 | NAV column `#N/A` | Run `updateMfNav`; check the scheme code; AMFI URL/format may have changed |
 
 ## 6. Files
-- `apps-script/Code.gs`: the backend (doPost, doGet, setup, NAV fetch, monthly email)
+- `apps-script/Code.gs`: the backend (doPost, doGet, setup + dashboard charts, NAV fetch, monthly email)
+- `sheet/build_sheet.py`: builds the Google Sheet template `sheet/Finance-Tracker.xlsx` (`--sample` adds test rows)

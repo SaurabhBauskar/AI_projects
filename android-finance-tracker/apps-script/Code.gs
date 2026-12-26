@@ -96,6 +96,7 @@ function setup() {
   const tx = sheet_();
   tx.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
   tx.setFrozenRows(1);
+  tx.getRange('B:C').setNumberFormat('@');            // keep Date/Month as text (2026-12), not auto-dates
   tx.getRange('F:F').setNumberFormat('₹#,##0.00');
 
   // Lists tab drives dropdowns (and you edit categories here, not in code)
@@ -113,6 +114,21 @@ function setup() {
   if (!ss.getSheetByName('NAV')) ss.insertSheet('NAV');
   if (!ss.getSheetByName('Holdings')) ss.insertSheet('Holdings');
   if (!ss.getSheetByName('Dashboard')) ss.insertSheet('Dashboard');
+  buildCharts_();
+}
+
+/** Adds the two dashboard charts once (spend by category, monthly trend). */
+function buildCharts_() {
+  const d = SpreadsheetApp.getActive().getSheetByName('Dashboard');
+  if (!d || d.getCharts().length) return;
+  d.insertChart(d.newChart().setChartType(Charts.ChartType.PIE)
+    .addRange(d.getRange('D3:E20')).setOption('pieHole', 0.5)
+    .setOption('title', 'Spend by category (selected month)')
+    .setPosition(1, 8, 0, 0).build());
+  d.insertChart(d.newChart().setChartType(Charts.ChartType.COLUMN)
+    .addRange(d.getRange('A12:F40')).setNumHeaders(1)
+    .setOption('title', 'Monthly trend')
+    .setPosition(22, 8, 0, 0).build());
 }
 
 // ---- MUTUAL FUND NAV (India, AMFI) --------------------------------------
