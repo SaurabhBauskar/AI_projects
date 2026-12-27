@@ -8,7 +8,7 @@
 
 // ---- CONFIG -------------------------------------------------------------
 const SECRET = 'CHANGE-ME-to-a-long-random-string'; // same value goes in MacroDroid
-const CODE_VERSION = '2026-12-26c';                  // shown in replies, so you can tell which code is live
+const CODE_VERSION = '2026-12-27a';                  // shown in replies, so you can tell which code is live
 const TZ = Session.getScriptTimeZone();             // set to Asia/Kolkata in Project Settings
 const TX_SHEET = 'Transactions';
 const TYPES = ['Expense', 'Income', 'Investment', 'Redemption', 'Transfer'];
@@ -79,8 +79,8 @@ function addEntry_(body) {
     if (isDuplicate_(sh, id)) return { ok: true, duplicate: true, id: id, message: 'Already saved' };
     sh.appendRow([
       now,
-      Utilities.formatDate(date, TZ, 'yyyy-MM-dd'),
-      Utilities.formatDate(date, TZ, 'yyyy-MM'),
+      "'" + Utilities.formatDate(date, TZ, 'yyyy-MM-dd'),   // leading ' keeps it as text
+      "'" + Utilities.formatDate(date, TZ, 'yyyy-MM'),      // (Sheets would turn 2026-12 into a date)
       type,
       body.category || 'Other',
       amount,
@@ -163,6 +163,51 @@ function buildCharts_() {
     .setPosition(22, 8, 0, 0).build());
 }
 
+/**
+ * Run once from the editor if totals look wrong or Dashboard numbers were typed over:
+ *  - turns Date/Month cells that Sheets converted to dates back into text
+ *  - restores the Dashboard formulas (overwrites Dashboard B1, B3:B9, D3 and A12)
+ */
+function repairSheet() {
+  const ss = SpreadsheetApp.getActive();
+  const tx = sheet_();
+  tx.getRange('B:C').setNumberFormat('@');
+  const last = tx.getLastRow();
+  if (last >= 2) {
+    const rng = tx.getRange(2, 2, last - 1, 2);
+    const fixed = rng.getValues().map(function (r) {
+      return [r[0] instanceof Date ? Utilities.formatDate(r[0], TZ, 'yyyy-MM-dd') : r[0],
+              r[1] instanceof Date ? Utilities.formatDate(r[1], TZ, 'yyyy-MM') : r[1]];
+    });
+    rng.setValues(fixed);
+  }
+
+  const d = ss.getSheetByName('Dashboard') || ss.insertSheet('Dashboard');
+  const T = 'Transactions';
+  d.getRange('A1:B1').setValues([['Month', '=TEXT(TODAY(),"yyyy-mm")']]);
+  const kpis = [
+    ['Income', '=SUMIFS(' + T + '!F:F,' + T + '!C:C,B1,' + T + '!D:D,"Income")'],
+    ['Expense', '=SUMIFS(' + T + '!F:F,' + T + '!C:C,B1,' + T + '!D:D,"Expense")'],
+    ['Invested', '=SUMIFS(' + T + '!F:F,' + T + '!C:C,B1,' + T + '!D:D,"Investment")-SUMIFS(' + T + '!F:F,' + T + '!C:C,B1,' + T + '!D:D,"Redemption")'],
+    ['Savings (Income − Expense)', '=B3-B4'],
+    ['Savings rate', '=IFERROR(B6/B3,0)'],
+    ['Portfolio value (all time)', '=SUM(Holdings!F2:F)'],
+    ['Portfolio P&L', '=SUM(Holdings!G2:G)'],
+  ];
+  d.getRange(3, 1, kpis.length, 2).setValues(kpis);
+  d.getRange('B3:B9').setNumberFormat('"₹"#,##0');
+  d.getRange('B7').setNumberFormat('0%');
+  d.getRange('D2').setValue('Spend by category');
+  d.getRange('D3').setFormula('=IFERROR(QUERY(' + T + '!C:F,"select E, sum(F) where C=\'"&B1&"\' and D=\'Expense\' ' +
+    'group by E order by sum(F) desc label E \'Category\', sum(F) \'Spent\'",1),"No expenses yet")');
+  d.getRange('A11').setValue('Monthly trend (all types)');
+  d.getRange('A12').setFormula('=IFERROR(QUERY(' + T + '!C:F,"select C, sum(F) where D is not null and C is not null ' +
+    'group by C pivot D order by C",1),"No data yet")');
+  buildCharts_();
+  SpreadsheetApp.flush();
+  Logger.log('Repaired. This month: ' + JSON.stringify(monthSummary_(Utilities.formatDate(new Date(), TZ, 'yyyy-MM'))));
+}
+
 // ---- MUTUAL FUND NAV (India, AMFI) --------------------------------------
 
 /**
@@ -237,10 +282,15 @@ function monthSummary_(month) {
   const last = sh.getLastRow();
   if (last < 2) return out;
   sh.getRange(2, 3, last - 1, 4).getValues().forEach(function (r) { // Month..Amount
-    if (String(r[0]) === month && out.hasOwnProperty(r[1])) out[r[1]] += Number(r[3]) || 0;
+    if (monthKey_(r[0]) === month && out.hasOwnProperty(r[1])) out[r[1]] += Number(r[3]) || 0;
   });
   Object.keys(out).forEach(function (k) { out[k] = Math.round(out[k]); });
   return out;
+}
+
+/** Month cell -> "yyyy-MM", whether it holds text or a date Sheets converted it to. */
+function monthKey_(v) {
+  return v instanceof Date ? Utilities.formatDate(v, TZ, 'yyyy-MM') : String(v).trim().replace(/^'/, '');
 }
 
 function cap_(s) {

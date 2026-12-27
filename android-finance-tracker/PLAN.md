@@ -189,6 +189,7 @@ with conditional formatting.
 | Code changes have no effect | Deploy → Manage deployments → New **version** |
 | Widget does nothing sometimes | Turn off battery optimisation for MacroDroid |
 | Wrong date / month | Set the script time zone in Project Settings |
+| Phone reply says "spent ₹0" / Dashboard totals wrong | Run `repairSheet` once in Apps Script (fixes Month cells Sheets turned into dates, restores Dashboard formulas) |
 | NAV column `#N/A` | Run `updateMfNav`; check the scheme code; AMFI URL/format may have changed |
 
 ## 6. Files
